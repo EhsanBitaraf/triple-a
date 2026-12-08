@@ -136,6 +136,7 @@ out-flake8.txt
 
 dt-batch-api-call.ipynb
 dt-bibliometric-analysis.ipynb
+dt-dataset.ipynb
 dt-main-lab.ipynb
 dt-dataset.ipynb
 output/*
