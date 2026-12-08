@@ -62,7 +62,8 @@ def _json_converter_03(article: Article):
     list_keywords = []
     if article.Keywords is not None:
         for k in article.Keywords:
-            if k.IS_Mesh == True or k.IS_Mesh is None:
+            # if k.IS_Mesh == True or k.IS_Mesh is None:
+            if k.IS_Mesh == False or k.IS_Mesh is None:
                 list_keywords.append(k.Text)
     # ------------------------Keywords----------------------------
 

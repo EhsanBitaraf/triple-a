@@ -2,14 +2,92 @@
 All notable changes to this project will be documented in this file.
 
 
-## v1.1.2 2025-12-12
+## [Unreleased] - 2026-09-09
+
+### Added
+
+* Added ISSN canonicalization support to map equivalent print and electronic ISSNs to a single journal identifier.
+* Added `journal_issn_original` to preserve the normalized source ISSN before canonicalization for traceability and auditing.
+* Added validation to detect duplicate canonical ISSNs in the Scimago dataset before merging.
+* Added `validate='m:1'` to the Scimago merge to enforce a many-articles-to-one-journal relationship.
+* Added a row-count assertion after the Scimago merge to ensure that metadata enrichment does not duplicate or remove articles.
+
+### Changed
+
+* Reworked `normalized_issn()` to:
+
+  * Extract all ISSNs using a regular expression.
+  * Support ISSNs with and without hyphens.
+  * Support uppercase and lowercase `X` check digits.
+  * Return ISSNs consistently in `XXXX-XXXX` format.
+  * Handle missing values safely.
+  * Return multiple ISSNs as a list for subsequent `explode()` processing.
+
+* Updated `normalize_issn()` to:
+
+  * Safely handle missing values.
+  * Extract the first valid ISSN from bibliographic text.
+  * Normalize ISSNs to the `XXXX-XXXX` format.
+  * Normalize lowercase `x` check digits to uppercase `X`.
+  * Return `None` instead of returning the original field when no valid ISSN is found.
+
+* Updated the corpus preprocessing workflow so that ISSNs are:
+
+  1. Normalized.
+  2. Preserved in `journal_issn_original`.
+  3. Converted to their canonical ISSN before Scimago enrichment.
+
+* Updated the Scimago preprocessing workflow so that:
+
+  1. All ISSNs are extracted and normalized.
+  2. Multiple ISSNs are expanded into separate rows using `explode()`.
+  3. Records without a valid ISSN are removed before matching.
+  4. Equivalent print and electronic ISSNs are converted to the same canonical ISSN.
+  5. Duplicate journal–ISSN records introduced by canonicalization are removed.
+
+* Replaced the previous `groupby(...).size()` duplicate-removal logic with `drop_duplicates()` to avoid unintentionally excluding rows containing missing values.
+
+### Fixed
+
+* Fixed incorrect handling of hyphenated ISSNs in `normalized_issn()`.
+* Fixed inconsistent behavior between single-ISSN and multiple-ISSN Scimago records.
+* Fixed a potential issue where invalid or non-ISSN text could remain in `journal_issn` and participate in journal matching.
+* Fixed the risk of duplicate article rows being created during the Scimago merge.
+* Fixed potential silent loss of Scimago records containing `NaN` values caused by the previous `groupby()` implementation.
+* Fixed duplicate Scimago records produced when multiple ISSNs of the same journal are mapped to one canonical ISSN.
+* Fixed `fill_unmapped_journall_with_publisher()` so that missing publisher values are not converted into the literal string `"nan"` and used as journal titles.
+
+### Data Consistency
+
+* Mapped the following ISSNs to the same canonical journal identifier:
+
+  * `0926-9630` → `0926-9630`
+  * `1879-8365` → `0926-9630`
+
+* This ensures that the print and electronic ISSNs of *Studies in Health Technology and Informatics* are treated as a single source during bibliometric analysis.
+
+### Validation and Reliability
+
+* The enrichment pipeline now explicitly checks that each canonical ISSN corresponds to at most one Scimago journal record.
+* The merge now fails explicitly if a canonical ISSN maps to multiple Scimago records instead of silently multiplying corpus rows.
+* The number of corpus records is verified before and after Scimago enrichment to ensure that journal metadata enrichment does not alter the number of included publications.
+* Original normalized ISSNs are retained to support reproducibility, debugging, and later inspection of canonicalization decisions.
+
+
+## v1.1.2 - 2025-12-12
 
 ### Improvements
+- Add This:
+    go_article_review_by_llm_with_prompt_fx
+    question_with_prompt_fx_for_llm
+    short_review_article_with_prompt_fx
+- Add `openalex_by_pmid` - 2026-09-01
 - install bandit
 - Initial version v1.1.2 and update poetry.lock with python 310
 
 
 ### Bug Fixes
+- Fix bug `call_llm_and_get_text` for new model - 2026-09-04
 - replace PyPDF2 with pypdf to fix infinite loop vulnerability in PDF parsing
 - Add timeout to all HTTP requests to prevent potential hangs and improve reliability
 - Fix silent exception handling by marking intentional ignores with # nosec

@@ -29,7 +29,12 @@ def parse_affiliation_multiple(text: str, method_num: int) -> list:
     try:
         r = session.get(url=url, headers=headers, proxies=proxy_servers)
 
-    except Exception:
+    except Exception as ex:
+        print("URL:", url)
+        print("PROXIES:", proxy_servers)
+        print("ERROR TYPE:", type(ex))
+        print("ERROR:", repr(ex))
+        raise
         raise Exception("Connection Error.")
 
     # extracting data in json format

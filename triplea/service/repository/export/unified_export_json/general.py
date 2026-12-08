@@ -183,3 +183,4 @@ def _converter_authors_to_short(article: Article):
         raise NotImplementedError
 
     return author_fullname_list
+

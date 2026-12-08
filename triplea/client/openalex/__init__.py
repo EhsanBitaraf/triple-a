@@ -104,3 +104,126 @@ def openalex_by_doi(doi: str) -> Optional[Dict]:
     except Exception as e:
         logger.exception(f"Unexpected error for DOI {doi}: {e}")
         raise  # Re-raise unexpected errors
+
+@sleep_and_retry
+@limits(calls=OPENALEX_TPS_LIMIT, period=1)
+def openalex_by_pmid(pmid: str) -> Optional[Dict]:
+    """Retrieve metadata for a work from the OpenAlex API using its PMID.
+
+    Args:
+        pmid: PubMed identifier of the work.
+
+    Returns:
+        Optional[Dict]: OpenAlex work metadata if found,
+        otherwise None when the work does not exist.
+
+    Raises:
+        ValueError: If PMID is empty or None.
+        requests.exceptions.Timeout: If the request times out.
+        requests.exceptions.HTTPError: For non-404 HTTP errors.
+        requests.exceptions.ConnectionError: If a connection error occurs.
+        requests.exceptions.RequestException: For other request errors.
+    """
+
+    if not pmid:
+        logger.error("PMID is empty or None")
+        raise ValueError("PMID cannot be empty or None")
+
+    pmid = str(pmid).strip()
+
+    url = f"{OPENALEX_BASE}/works/pmid:{pmid}"
+
+    logger.debug(
+        f"Preparing request to OpenAlex API: {url}"
+    )
+
+    proxies = {}
+
+    if (
+        hasattr(SETTINGS, "AAA_PROXY_HTTP")
+        and SETTINGS.AAA_PROXY_HTTP
+    ):
+        proxies["http"] = SETTINGS.AAA_PROXY_HTTP
+
+    if (
+        hasattr(SETTINGS, "AAA_PROXY_HTTPS")
+        and SETTINGS.AAA_PROXY_HTTPS
+    ):
+        proxies["https"] = SETTINGS.AAA_PROXY_HTTPS
+
+    headers = {
+        "User-Agent": SETTINGS.AAA_CLIENT_AGENT
+    }
+
+    try:
+        logger.info(
+            f"Sending OpenAlex request for PMID: {pmid}"
+        )
+
+        response = requests.get(
+            url,
+            headers=headers,
+            proxies=proxies,
+            timeout=20,
+        )
+
+        response.raise_for_status()
+
+        if response.status_code == 200:
+            logger.info(
+                f"Successfully retrieved OpenAlex metadata "
+                f"for PMID: {pmid}"
+            )
+
+            return response.json()
+
+        logger.warning(
+            f"Unexpected status code "
+            f"{response.status_code} for PMID: {pmid}"
+        )
+
+        return None
+
+    except requests.exceptions.HTTPError as e:
+
+        if (
+            e.response is not None
+            and e.response.status_code == 404
+        ):
+            logger.warning(
+                f"Work not found for PMID: {pmid}"
+            )
+            return None
+
+        logger.error(
+            f"HTTP error occurred for PMID {pmid}: {e}"
+        )
+        raise
+
+    except requests.exceptions.Timeout as e:
+
+        logger.error(
+            f"Request timed out for PMID {pmid}: {e}"
+        )
+        raise
+
+    except requests.exceptions.ConnectionError as e:
+
+        logger.error(
+            f"Connection error for PMID {pmid}: {e}"
+        )
+        raise
+
+    except requests.exceptions.RequestException as e:
+
+        logger.error(
+            f"Request failed for PMID {pmid}: {e}"
+        )
+        raise
+
+    except Exception as e:
+
+        logger.exception(
+            f"Unexpected error for PMID {pmid}: {e}"
+        )
+        raise

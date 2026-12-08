@@ -46,10 +46,13 @@ if T is not None:
         model_name=T["model_name"],
         temperature=T["temperature"],
         openai_api_base=T["base_path"],
-        frequency_penalty=T["frequency_penalty"],
-        presence_penalty=T["presence_penalty"],
-        max_tokens=T["max_tokens"],
-        top_p=T["top_p"],
+        # frequency_penalty=T["frequency_penalty"],
+        # presence_penalty=T["presence_penalty"],
+        # max_tokens=T["max_tokens"], # It is Old
+        model_kwargs={
+            "max_completion_tokens": T["max_tokens"],
+        },
+        # top_p=T["top_p"],
     )
     logger.debug(f"Run LLM from {T['base_path']} model : {T['model_name']}")
 
@@ -142,7 +145,7 @@ def extract_text_from_response(response: Any) -> str:
         return ""
 
 
-def call_llm_and_get_text(llm: Any, prompt: str) -> str:
+def call_llm_and_get_text_old(llm: Any, prompt: str) -> str:
     """
     Try several call patterns to support multiple LangChain versions and wrappers:
       1) llm.invoke(input=prompt)
@@ -195,6 +198,79 @@ def call_llm_and_get_text(llm: Any, prompt: str) -> str:
     # If nothing worked, return an empty string
     return ""
 
+
+
+def call_llm_and_get_text(llm: Any, prompt: str) -> str:
+    """
+    Call ChatOpenAI using the modern LangChain invoke() API
+    and return the assistant text.
+    """
+
+    try:
+        response = llm.invoke(prompt)
+
+        if response is None:
+            logger.error("LLM returned None")
+            return ""
+
+        # Useful debugging information
+        logger.debug(
+            "LLM response metadata: %s",
+            getattr(response, "response_metadata", None),
+        )
+        logger.debug(
+            "LLM usage metadata: %s",
+            getattr(response, "usage_metadata", None),
+        )
+
+        content = getattr(response, "content", None)
+
+        # Normal ChatOpenAI response
+        if isinstance(content, str):
+            content = content.strip()
+
+            if content:
+                return content
+
+            logger.warning(
+                "LLM request succeeded but response.content is empty. "
+                "This may indicate that the completion token budget was "
+                "consumed by reasoning."
+            )
+            return ""
+
+        # Support structured content blocks in newer LangChain/OpenAI versions
+        if isinstance(content, list):
+            parts = []
+
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block)
+
+                elif isinstance(block, dict):
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+
+            result = "\n".join(parts).strip()
+
+            if result:
+                return result
+
+        # Some wrappers might return plain string
+        if isinstance(response, str):
+            return response.strip()
+
+        logger.warning(
+            "LLM returned an unsupported response type: %s",
+            type(response),
+        )
+
+        return ""
+
+    except Exception:
+        logger.exception("LLM invoke failed")
+        return ""
 
 def question_with_template_for_llm(title: str, abstract: str):
     """
@@ -249,6 +325,116 @@ def question_with_template_for_llm(title: str, abstract: str):
             else:
                 r["Response"]["ErrorType"] = str(type(e))
             print_error()
+    else:
+        r["Response"] = text
+
+    return r
+
+
+def question_with_prompt_fx_for_llm(article_id, prompt_generator_fx):
+    """
+    Build a prompt using an external prompt generator function,
+    call the global TripleA LLM, and package the result.
+
+    prompt_generator_fx contract:
+        prompt_generator_fx(template_string, article_id)
+
+        returns:
+            str  -> call the LLM
+            None -> skip the LLM call; processing is considered successful
+
+        raises:
+            Exception -> processing is considered failed upstream
+    """
+
+    # Read TripleA global template on every call
+    T_local = template()
+
+    if T_local.get("stop_immediately") == 1:
+        print()
+        logger.info("Stop immediately.")
+        sys.exit()
+
+    # Use the global TripleA LLM, same as question_with_template_for_llm()
+    llm = GOLOBAL_LLM
+
+    # Let the external function decide whether and how to build the prompt
+    prompt = prompt_generator_fx(
+        T_local["template"],
+        article_id,
+    )
+
+    # None explicitly means:
+    # "This article does not need an LLM call."
+    if prompt is None:
+        logger.debug(
+            "prompt_generator_fx returned None for article %s; "
+            "LLM call skipped.",
+            article_id,
+        )
+        return None
+
+    # Anything other than str/None is considered a programming error
+    if not isinstance(prompt, str):
+        raise TypeError(
+            "prompt_generator_fx must return str or None. "
+            f"Got {type(prompt).__name__} for article {article_id}."
+        )
+
+    if not prompt.strip():
+        raise ValueError(
+            f"prompt_generator_fx returned an empty prompt for article {article_id}."
+        )
+
+    # Basic malformed-template check, same idea as current function
+    if "}}" in prompt:
+        raise Exception("Malformed template (found '}}').")
+
+    # Same approximate token calculation currently used by TripleA
+    input_tokens = len(prompt.split())
+
+    start = time.time()
+
+    text = call_llm_and_get_text(
+        llm,
+        prompt,
+    )
+
+    end = time.time()
+
+    if not text:
+        raise Exception("response content is empty!")
+
+    output_tokens = len(text.split())
+
+    r = {
+        "TemplateID": T_local.get("model_template_id"),
+        "InputTokens": input_tokens,
+        "OutputTokens": output_tokens,
+        "TimeTaken": end - start,
+    }
+
+    if T_local.get("response_must_be_json"):
+        try:
+            r["Response"] = json.loads(text)
+
+        except Exception as e:
+            # Keep the same tolerant behavior as TripleA's current function:
+            # preserve the raw response even when JSON parsing fails.
+            text_single_line = text.replace("\n", " ")
+
+            r["Response"] = {
+                "StringContent": text_single_line
+            }
+
+            if isinstance(e, json.JSONDecodeError):
+                r["Response"]["ErrorMsg"] = e.msg
+                r["Response"]["colno"] = e.colno
+            else:
+                r["Response"]["ErrorType"] = str(type(e))
+
+            print_error()
+
     else:
         r["Response"] = text
 

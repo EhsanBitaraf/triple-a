@@ -54,7 +54,6 @@ def clean_authors(d):
     d["authors"] = cleaned
     return d
 
-
 def clean_language_dataset(d):
     # ---- Clean Language------
     lg = d['language']
@@ -124,16 +123,21 @@ def clean_publication_type(d):
             p = 'Journal Article'
 
         elif p in ['CONF',
-                   'CPAPER', # WOS
+                   
                    'Conference paper',
                    'Conference Paper',
                    'Conference Abstract',
                      ]:
             p = 'Conference Article'
 
-        elif p in ['BOOK','CHAP', 'THES', 'Book chapter', 'Book'
+        elif p in ['BOOK','CHAP', 'Book'
                    ]:
             p = 'Book'
+        elif p in ['Book chapter', 'CHAP'
+                   ,'label.ris.referenceType.BOOK_CHAPTER' # SCOPUS
+                   ,'CPAPER', # WOS
+                   ]:
+            p = 'Book chapter'
 
         elif p in ['Published Erratum', 'Erratum']:
             p = 'Published Erratum'
@@ -154,9 +158,12 @@ def clean_publication_type(d):
         elif p in ['Letter']:
             p = 'Letter'
 
-        elif p in ['Conference review', 'Conference Review']:
+        elif p in ['Conference review'
+                   ,'Conference Review'
+                   ,'label.ris.referenceType.CONFERENCE_REVIEW.p', # SCOPUS
+                   ]:
             p = 'Conference review'
-        elif p in ['PhD Thesis']:
+        elif p in ['PhD Thesis', 'THES']:
             p = 'PhD Thesis'
 
 
@@ -207,42 +214,61 @@ def clean_year(d):
             print(f"clean_year -> {y}")
     # ---- Clean Year------
 
+
 def normalized_issn(issn):
     """
-    Normalizes the ISSN field by splitting it on the comma and returning a list of ISSNs.
-    """
-    issn_list = []
-    if issn.__contains__(','):
-        pass
-        l = issn.split(',')
-        for i in l:
-            i= i.strip()
-            if len(i) == 8 :
-                i = i[:4] + '-' + i[-4:]
-                issn_list.append(i)
-            else:
-                print(i)
-    else:
-        issn = issn.strip()
-        issn = issn[:4] + '-' + issn[-4:]
-        issn_list.append(issn)
-    return issn_list
+    Extract and normalize all ISSNs from a Scimago ISSN field.
 
-def normalize_issn(journal_issn: str) -> str:
+    Returns a list of ISSNs in the standard XXXX-XXXX format.
+    Handles multiple ISSNs, optional hyphens, lowercase/uppercase X,
+    and missing values.
     """
-    This function for my dataset
-    """
-    # Match ISSN patterns: with or without hyphen, and check digit can be X
-    issn_pattern = re.compile(r'\b(\d{4})-?(\d{3}[0-9Xx])\b(?:\s*\(ISSN\))?')
+    if pd.isna(issn):
+        return []
 
-    matches = issn_pattern.findall(journal_issn)
+    issn_pattern = re.compile(r'\b(\d{4})-?(\d{3}[0-9Xx])\b')
+
+    matches = issn_pattern.findall(str(issn))
+
+    return [
+        f"{prefix}-{suffix.upper()}"
+        for prefix, suffix in matches
+    ]
+
+def normalize_issn(journal_issn):
+    """
+    Extract and normalize the first ISSN found in a dataset field.
+
+    Returns the ISSN in standard XXXX-XXXX format.
+    Returns None when no valid ISSN pattern is found.
+    """
+    if pd.isna(journal_issn):
+        return None
+
+    issn_pattern = re.compile(
+        r'\b(\d{4})-?(\d{3}[0-9Xx])\b(?:\s*\(ISSN\))?'
+    )
+
+    matches = issn_pattern.findall(str(journal_issn))
+
     if matches:
-        # Format the first ISSN found correctly as XXXX-XXXX
         prefix, suffix = matches[0]
         return f"{prefix}-{suffix.upper()}"
 
-    # No ISSN found, return the original string
-    return journal_issn
+    return None
+
+ISSN_CANONICAL_MAP = {
+    "1879-8365": "0926-9630",
+    "0926-9630": "0926-9630",
+}
+
+
+def canonicalize_issn(issn):
+    if pd.isna(issn):
+        return issn
+
+    return ISSN_CANONICAL_MAP.get(issn, issn)
+
 
 
 def scimago_data_enrichment(df, scimagojr_csv_file_path):
@@ -253,10 +279,32 @@ def scimago_data_enrichment(df, scimagojr_csv_file_path):
                             # encoding='utf-8'
                             )
 
-    scimago_df['normal_issn'] = scimago_df['Issn'].apply(normalized_issn)
+    # Extract and normalize all ISSNs reported by Scimago.
+    # A journal may have multiple ISSNs, such as print and electronic ISSNs.
+    scimago_df['normal_issn'] = (
+        scimago_df['Issn']
+        .apply(normalized_issn)
+    )
 
-    # Explode the DataFrame to create new rows for each ISSN
+    # Create one row per ISSN so each identifier can be matched independently.
     final_scimago_df = scimago_df.explode('normal_issn')
+
+    # Remove records for which no valid ISSN could be extracted.
+    # Such rows cannot participate in the ISSN-based merge.
+    final_scimago_df = final_scimago_df.dropna(
+        subset=['normal_issn']
+    )
+
+    # Map equivalent print/electronic ISSNs to a single canonical identifier.
+    final_scimago_df['normal_issn'] = (
+        final_scimago_df['normal_issn']
+        .apply(canonicalize_issn)
+    )
+
+    # Remove duplicate journal-ISSN records introduced by canonicalization.
+    final_scimago_df = final_scimago_df.drop_duplicates(
+        subset=['normal_issn', 'Title']
+    )
 
     # This file use for qlickview
     DATA_DIR = Path(os.path.dirname(scimagojr_csv_file_path))
@@ -280,20 +328,53 @@ def scimago_data_enrichment(df, scimagojr_csv_file_path):
                                         ]
                                         )
 
-    new_df = final_scimago_df.groupby(list(final_scimago_df.columns)).size().reset_index(name='Document_Count')
+    # Remove exact duplicate Scimago records without using groupby,
+    # because groupby may silently exclude rows containing missing values.
+    new_df = final_scimago_df.drop_duplicates().copy()    
     new_df = new_df.rename(columns={'Rank': 'journal_rank'})
     new_df = new_df.rename(columns={'Title': 'journal_title'})
     new_df = new_df.rename(columns={'SJR Best Quartile': 'journal_q'})
     new_df = new_df.rename(columns={'Country': 'journal_country'})
     new_df = new_df.rename(columns={'Region': 'journal_region'})
     new_df = new_df.rename(columns={'Publisher': 'journal_publisher'})
-    new_df = new_df.drop(columns=[ "Document_Count"])
+    # new_df = new_df.drop(columns=[ "Document_Count"])
 
+    # A canonical ISSN must identify at most one Scimago record.
+    # Multiple records for the same ISSN would cause article duplication
+    # during the merge and must therefore be investigated explicitly.
+    duplicate_issn_mask = new_df.duplicated(
+        subset=['normal_issn'],
+        keep=False
+    )
 
-    df = pd.merge(df, new_df, left_on='journal_issn', right_on='normal_issn', how='left')
+    duplicate_issns = new_df.loc[duplicate_issn_mask]
+
+    if not duplicate_issns.empty:
+        raise ValueError(
+            "Duplicate canonical ISSNs found in Scimago data:\n"
+            + duplicate_issns[
+                ['normal_issn', 'journal_title']
+            ].sort_values('normal_issn').to_string(index=False)
+        )
+    
+    rows_before_merge = len(df)
+
+    df = pd.merge(
+        df,
+        new_df,
+        left_on='journal_issn',
+        right_on='normal_issn',
+        how='left',
+        validate='m:1'
+    )
+
+    # Enrichment must never change the number of articles in the corpus.
+    assert len(df) == rows_before_merge, (
+        f"Unexpected row count change after Scimago merge: "
+        f"{rows_before_merge} -> {len(df)}"
+    )
 
     return df
-
 
 def _smart_title_case(text):
     # Only apply title-case rules if the text is fully uppercase
@@ -322,16 +403,28 @@ def _smart_title_case(text):
     return " ".join(result)
 
 def fill_unmapped_journall_with_publisher(df):
-    # Make a copy to avoid modifying the original dataframe
+    """
+    Fill missing journal titles using the publisher field when available.
+    """
     df = df.copy()
 
-    # Identify rows with empty or NaN journal_title
-    mask = df['journal_title'].isna() | (df['journal_title'].astype(str).str.strip() == "")
+    # Identify records with a missing or empty journal title.
+    missing_title = (
+        df['journal_title'].isna()
+        | (df['journal_title'].astype(str).str.strip() == "")
+    )
 
-    # Fill journal_title using smart title case applied to publisher
+    # Use publisher only when it contains a valid non-empty value.
+    valid_publisher = (
+        df['publisher'].notna()
+        & (df['publisher'].astype(str).str.strip() != "")
+    )
+
+    mask = missing_title & valid_publisher
+
+    # Use publisher as a fallback title only for eligible records.
     df.loc[mask, 'journal_title'] = (
         df.loc[mask, 'publisher']
-        .astype(str)
         .apply(_smart_title_case)
     )
 
@@ -347,7 +440,15 @@ def read_dataset_for_analysis(DATASET_FILE, scimagojr_csv_file_path):
         clean_publication_type(d)
         clean_year(d)
         clean_authors(d)
+
+        # Normalize formatting first
         d['journal_issn'] = normalize_issn(d['journal_issn'])
+
+        # Keep original normalized ISSN for traceability
+        d['journal_issn_original'] = d['journal_issn']
+
+        # Convert print/electronic ISSNs to one canonical ISSN
+        d['journal_issn'] = canonicalize_issn(d['journal_issn'])
 
     # data = read_repository(DATASET_FILE)
     df = pd.DataFrame(data)
@@ -357,7 +458,6 @@ def read_dataset_for_analysis(DATASET_FILE, scimagojr_csv_file_path):
     # After map fill unmapped
     df = fill_unmapped_journall_with_publisher(df)
     return df
-
 
 
 def detect_field_types_old(df):
@@ -443,21 +543,19 @@ def to_list_cell(x, sep=','):
     return [x]
 
 
-def detect_field_types(df, sep=','):
+def detect_field_types(df):
     main_fields = []
     one_to_many_fields = []
 
-    for col in df.columns:
-        # اگر حداقل یکی از سلول‌ها list واقعی بود
-        has_real_list = df[col].apply(lambda x: isinstance(x, list)).any()
+    for column in df.columns:
+        has_list = df[column].apply(
+            lambda x: isinstance(x, list)
+        ).any()
 
-        # یا اگر رشته‌ای داشت که شامل جداکننده است (مثل کاما)
-        has_sep_in_str = df[col].apply(lambda x: isinstance(x, str) and (sep in x)).any()
-
-        if has_real_list or has_sep_in_str:
-            one_to_many_fields.append(col)
+        if has_list:
+            one_to_many_fields.append(column)
         else:
-            main_fields.append(col)
+            main_fields.append(column)
 
     return main_fields, one_to_many_fields
 
@@ -467,6 +565,7 @@ def detect_field_types(df, sep=','):
 
 def convert_df_to_csv(df, output_dir, sep=','):
     """
+    Check it
     Convert a dataframe into:
     - main.csv (one row per record with ID)
     - Separate CSV files for one-to-many fields
@@ -489,19 +588,7 @@ def convert_df_to_csv(df, output_dir, sep=','):
     df = df.reset_index(drop=True)
 
     # Detect field types
-    main_fields = []
-    one_to_many_fields = []
-
-    for column in df.columns:
-        has_list = df[column].apply(lambda x: isinstance(x, list)).any()
-        has_sep_string = df[column].apply(
-            lambda x: isinstance(x, str) and sep in x
-        ).any()
-
-        if has_list or has_sep_string:
-            one_to_many_fields.append(column)
-        else:
-            main_fields.append(column)
+    main_fields, one_to_many_fields = detect_field_types(df)
 
     print("These are main fields:")
     print(main_fields)
